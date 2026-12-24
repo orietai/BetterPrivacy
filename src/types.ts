@@ -222,4 +222,12 @@ export interface PluginContext {
   disposers: Array<() => void>
   /** Force the visible message list to re-render (after unlock/relock). */
   forceRerender(): void
+  /**
+   * Set by stop(). Messages this instance already rendered stay mounted until
+   * Discord re-renders them, so their components check this flag and hand the
+   * message back to Discord's own render instead of showing chips whose
+   * dialogs would run against a stopped session. The next instance's render
+   * recovery then picks those messages up.
+   */
+  stopped?: boolean
 }

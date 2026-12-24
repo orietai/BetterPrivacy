@@ -65,6 +65,8 @@ function channelIdFromAttachmentUrl(url: unknown): string | null {
 interface EncryptedAttachmentProps {
   ctx: PluginContext
   attachment: any
+  /** Discord's own render of the attachment, shown again once this plugin instance stops. */
+  original?: unknown
 }
 
 function chip(className: string, text: string, onClick?: () => void): any {
@@ -311,6 +313,9 @@ function EncryptedAttachment(props: EncryptedAttachmentProps): any {
     if (!modeOn || cached !== undefined || oversize || phaseRef.current !== 'idle') return
     void fetchAndDecrypt()
   })
+
+  // Stopped instance: hand the attachment back to Discord (see PluginContext.stopped).
+  if (ctx.stopped) return props.original ?? null
 
   // ---- Render ---------------------------------------------------------------
 
@@ -650,6 +655,7 @@ export function applyAttachmentsPatch(ctx: PluginContext): void {
         key: `bp-att-${String(attachment.id)}`,
         ctx,
         attachment,
+        original: ret,
       })
     } catch (err) {
       // Never break attachment rendering — fall back to the original node.

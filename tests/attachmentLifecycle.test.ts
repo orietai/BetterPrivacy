@@ -122,6 +122,21 @@ describe('attachment active content isolation', () => {
   })
 })
 
+describe('attachments after their plugin instance stops', () => {
+  it("hand the attachment back to Discord's own render, keeping hook order", async () => {
+    const h = harness()
+    h.start()
+    await vi.waitFor(() => expect(h.cached()?.kind).toBe('media'))
+    const slots = h.host.slot
+    expect(h.host.tree).not.toBe('native attachment')
+    ;(h.ctx as any).stopped = true
+    h.stop()
+    h.host.render()
+    expect(h.host.tree).toBe('native attachment')
+    expect(h.host.slot).toBe(slots)
+  })
+})
+
 function renderedNodes(tree: any): any[] {
   if (!tree || typeof tree !== 'object') return []
   if (Array.isArray(tree)) return tree.flatMap(renderedNodes)

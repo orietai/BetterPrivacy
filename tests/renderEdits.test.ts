@@ -64,6 +64,16 @@ describe('encrypted edits render identity', () => {
     expect(click).toHaveBeenCalledOnce()
     expect(preventDefault).toHaveBeenCalledOnce()
   })
+  it.each([['decrypted', true], ['locked', false]])("hands a %s message back to Discord's own render once its plugin instance stops", async (_state, open) => {
+    const h = await harness()
+    const element = h.render(await h.wire('private'))
+    if (open) await h.decrypt(element)
+    else h.ctx.session.getKey = () => null
+    expect(h.mount(element)).not.toBe('native')
+    ;(h.ctx as any).stopped = true
+    expect(h.mount(element)).toBe('native')
+  })
+
   it('does not display cached plaintext when the session key is gone', async () => {
     const h = await harness()
     const element = h.render(await h.wire('private'))
