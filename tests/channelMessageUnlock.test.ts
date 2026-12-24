@@ -5,6 +5,7 @@ import { createSession, unlockChannelKeys, MAX_MESSAGE_KEYS } from '../src/core/
 import { createSettingsStore } from '../src/settings'
 import { encryptText } from '../src/crypto/cipher'
 import { encodeWire } from '../src/crypto/wire'
+import { resolveSendKey } from '../src/core/sendKey'
 import type { PluginContext } from '../src/types'
 
 const phrase = 'synthetic one phrase for the whole channel'
@@ -66,6 +67,21 @@ describe("one phrase opens every message in the channel it can open", () => {
     expect(derive.mock.calls.filter(([, salt]) => salt === a.salt)).toHaveLength(2)
     expect(derive.mock.calls.filter(([, salt]) => salt === other.salt)).toHaveLength(1)
     expect(JSON.stringify([...h.disk.values()])).not.toContain(phrase)
+  })
+
+  it.each(['implicit', 'explicit', 'none'])('keeps the %s send key and encrypt mode as they were', async kind => {
+    const a = await message('send tag a'), b = await message('send tag b')
+    const h = await harness([{ content: a.content }, { content: b.content }])
+    const other = await h.keyring.create('second saved key', phrase, channel)
+    if (kind === 'explicit') h.keyring.setActiveSendKey(channel, other.id)
+    if (kind === 'implicit') h.keyring.remove(other.id)
+    const sends = resolveSendKey(h.keyring, channel)?.id
+    const mode = h.keyring.isEncryptModeOn(channel)
+    expect(await unlockChannelKeys(h.ctx, channel, phrase, h.primary.id, () => true)).toBe(kind === 'implicit' ? 3 : 4)
+    expect(h.session.isUnlocked(a.keyId) && h.session.isUnlocked(b.keyId)).toBe(true)
+    expect(resolveSendKey(h.keyring, channel)?.id).toBe(sends)
+    expect(sends).toBe(kind === 'implicit' ? h.primary.id : kind === 'explicit' ? other.id : undefined)
+    expect(h.keyring.isEncryptModeOn(channel)).toBe(mode)
   })
 
   it('leaves a saved key scoped to another channel alone, as the keyring pass does', async () => {
