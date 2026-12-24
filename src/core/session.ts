@@ -6,11 +6,37 @@
  * BdApi.Data.
  */
 
-import { PLUGIN_NAME, type KeyEntry, type Keyring, type PluginContext, type RelockReason, type Session, type SettingsStore } from '../types'
+import { PLUGIN_NAME, type KeyEntry, type Keyring, type PluginContext, type RelockReason, type Session, type SettingsStore, type WireParts } from '../types'
 import { deriveKeyMaterial } from '../crypto/kdf'
+import { decryptText } from '../crypto/cipher'
+import { parseWire } from '../crypto/wire'
+import { channelKeyLabel } from '../ui/labels'
 import { t } from '../i18n'
 
 const SWEEP_INTERVAL_MS = 60_000
+
+/** Most message keys one unlock tries beyond the keyring: each costs one or two PBKDF2 derivations. */
+export const MAX_MESSAGE_KEYS = 32
+
+/** One envelope per key used by the channel's loaded messages, newest first. */
+function channelEnvelopes(ctx: PluginContext, channelId: string): WireParts[] {
+  let messages: unknown[] = []
+  try {
+    const list = ctx.modules.MessageStore?.getMessages?.(channelId)
+    const all = typeof list?.toArray === 'function' ? list.toArray() : list?._array
+    if (Array.isArray(all)) messages = all
+  } catch { return [] }
+  const seen = new Set<string>()
+  const envelopes: WireParts[] = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const content = (messages[i] as { content?: unknown } | null)?.content
+    const parts = typeof content === 'string' ? parseWire(content) : null
+    if (!parts || seen.has(parts.keyId)) continue
+    seen.add(parts.keyId)
+    envelopes.push(parts)
+  }
+  return envelopes
+}
 
 /** Internal extension: modal cancellation is local to its attempt, not a lock
  * of every other reader using this key. Keep the public Session API unchanged. */
@@ -19,7 +45,13 @@ export function unlockIfCurrent(session: Session, entry: KeyEntry, phrase: strin
 }
 
 /** Finite, sequential history unlock. The phrase lives only in this operation;
- * selection, mode, metadata and keys belonging to other channels are untouched. */
+ * selection, mode and keys belonging to other channels are untouched.
+ *
+ * First the saved keys of this channel (and global ones), then every other key
+ * the channel's loaded messages were encrypted with: the phrase is tried
+ * against each message's own salt, and a key that matches and decrypts that
+ * message is saved and unlocked, exactly as clicking that message would do.
+ * So one phrase opens every message in the channel it can open. */
 export async function unlockChannelKeys(
   ctx: PluginContext, channelId: string | null, phrase: string, primaryId: string, current: () => boolean,
 ): Promise<number> {
@@ -41,6 +73,8 @@ export async function unlockChannelKeys(
     .filter(entry => entry.id !== primaryId && (entry.scope === 'global' || entry.scope === channelId))
     .map(entry => ({ ...entry }))
   let count = 1
+  // Key id -> salt already derived with this phrase, so messages never repeat it.
+  const tried = new Map<string, string>([[primaryId, primary!.salt]])
   for (const entry of candidates) {
     const unchanged = (): boolean => {
       const saved = keyring.get(entry.id)
@@ -49,9 +83,36 @@ export async function unlockChannelKeys(
     if (!unchanged()) break
     if (session.isUnlocked(entry.id)) continue
     let unlocked = false
+    tried.set(entry.id, entry.salt)
     try { unlocked = await unlockIfCurrent(session, entry, phrase, unchanged) } catch { /* Unrelated keys must not fail the primary unlock. */ }
-    if (!unchanged()) break
+    if (!unchanged()) return count
     if (unlocked) count++
+  }
+  if (!valid()) return count
+
+  let attempts = 0
+  for (const parts of channelEnvelopes(ctx, channelId)) {
+    if (!valid()) break
+    if (session.isUnlocked(parts.keyId) || tried.get(parts.keyId) === parts.salt) continue
+    const saved = keyring.get(parts.keyId)
+    if (saved && saved.scope !== 'global' && saved.scope !== channelId) continue
+    if (attempts++ >= MAX_MESSAGE_KEYS) break
+    tried.set(parts.keyId, parts.salt)
+    let unlocked = false
+    try {
+      const entry = await keyring.recover(channelKeyLabel(channelId), phrase, { keyId: parts.keyId, salt: parts.salt }, channelId,
+        async (key) => {
+          if (!valid()) throw new Error('BP_BATCH_CANCELLED')
+          await decryptText(key, parts.iv, parts.ciphertext)
+          if (!valid()) throw new Error('BP_BATCH_CANCELLED')
+        })
+      if (valid()) unlocked = await unlockIfCurrent(session, entry, phrase, valid)
+    } catch { /* Another phrase's key, or a message that fails to authenticate: leave it locked. */ }
+    if (!valid()) break
+    if (unlocked) {
+      count++
+      try { ctx.forceRerender() } catch { /* The caller re-renders once the batch ends. */ }
+    }
   }
   return count
 }
