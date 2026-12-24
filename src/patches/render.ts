@@ -44,6 +44,8 @@ interface EncryptedContentProps {
   rawContent: string
   channelId: string | undefined
   cacheKey: string
+  /** Discord's own render of the message, shown again once this plugin instance stops. */
+  original?: unknown
 }
 
 /**
@@ -149,6 +151,11 @@ function EncryptedContent(props: EncryptedContentProps): any {
       cancelled = true
     }
   }, [cacheKey, cachedPresent, key, modeOn, parts.iv, parts.ciphertext])
+
+  // Stopped instance (plugin reload, update or disable): give the message back
+  // to Discord. Its chip would open a dialog against a stopped session, which
+  // can neither unlock nor close properly. After every hook, so hook order holds.
+  if (ctx.stopped) return props.original ?? null
 
   // ---- Render states (spec §6 steps 1–5) -----------------------------------
 
@@ -314,6 +321,7 @@ export function applyRenderPatch(ctx: PluginContext): void {
         rawContent: content,
         channelId: message.channel_id ?? message.channelId,
         cacheKey,
+        original: ret,
       })
     } catch (err) {
       // Never break the message list — fall back to the original (ciphertext) render.

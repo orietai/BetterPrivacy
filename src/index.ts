@@ -263,6 +263,7 @@ export default class BetterPrivacy {
   }
 
   stop(): void {
+    if (this.ctx) this.ctx.stopped = true
     BdApi.Patcher.unpatchAll(PLUGIN_NAME)
 
     if (this.ctx) {
@@ -279,6 +280,9 @@ export default class BetterPrivacy {
 
     removeStyles()
     this.ctx = null
+    // Mounted message and attachment components re-render into Discord's own
+    // output (see PluginContext.stopped).
+    window.dispatchEvent(new CustomEvent(RERENDER_EVENT))
   }
 
   getSettingsPanel(): unknown {
