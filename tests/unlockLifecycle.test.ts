@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as kdf from '../src/crypto/kdf'
 import { createKeyring } from '../src/core/keyring'
@@ -22,7 +23,7 @@ async function harness() {
   const toasts = vi.fn()
   vi.stubGlobal('BdApi', {
     Data: { load: (_: string, key: string) => disk.get(key), save: (_: string, key: string, value: any) => disk.set(key, structuredClone(value)) },
-    UI: { showToast: toasts, showConfirmationModal: vi.fn((_: string, content: any, options: any) => { modal = { content, options }; return '' }) },
+    UI: { showToast: toasts, showConfirmationModal: vi.fn((_: string, content: any, options: any) => { modal = { content, options }; return 'bp-test-modal' }) },
     React: { createElement: (type: any, props: any, ...children: any[]) => ({ type, props: { ...props, children } }), useState: () => ['', vi.fn()] },
   })
   const keyring = createKeyring(), settings = createSettingsStore(), session = createSession(keyring, settings)
@@ -145,5 +146,68 @@ describe('modal operation lifecycle', () => {
     expect(await done).toBe(true)
     expect(dom.value).toBe('')
     expect(dom.disabled).toBe(true)
+  })
+})
+
+describe('Enter to confirm and dialogs left open', () => {
+  // BetterDiscord's confirmation modal: the input sits in the content wrapper,
+  // the submit button in a sibling footer, both under the role="dialog" root.
+  const dialog = (footer = '<button type="submit">Unlock</button>') => {
+    const dom = new JSDOM(`<div role="dialog" class="bd-modal-root"><div class="bd-modal-content"><input class="bp-modal-input"></div><div class="bd-modal-footer">${footer}</div></div><form><button type="submit">Send</button></form>`)
+    cleanups.push(() => dom.window.close())
+    const doc = dom.window.document
+    return { input: doc.querySelector('input')!, submits: [...doc.querySelectorAll('button')] }
+  }
+  const stubCloseModal = () => {
+    const closeModal = vi.fn()
+    ;(globalThis as any).BdApi.Webpack = { getByKeys: (...keys: string[]) => keys.includes('closeModal') ? { closeModal } : null }
+    return closeModal
+  }
+
+  it('clicks the dialog submit button although the input and content class names mention modal', async () => {
+    const h = await harness()
+    const { modal } = await h.launch('recover')
+    const { input, submits } = dialog()
+    const clicked = vi.fn()
+    submits[0]!.addEventListener('click', clicked)
+    const derive = vi.spyOn(kdf, 'deriveKeyMaterial')
+    modal.content.props.onEnter(input)
+    expect(clicked).toHaveBeenCalledOnce()
+    // The click hands over to onConfirm; nothing runs behind the open dialog.
+    expect(derive).not.toHaveBeenCalled()
+  })
+
+  it('never clicks a submit button outside its own dialog', async () => {
+    const h = await harness()
+    const closeModal = stubCloseModal()
+    const { done, modal } = await h.launch('recover')
+    const { input, submits } = dialog('')
+    const outside = vi.fn()
+    submits[0]!.addEventListener('click', outside)
+    modal.content.props.onEnter(input)
+    expect(await done).toBe(true)
+    expect(outside).not.toHaveBeenCalled()
+    expect(closeModal).toHaveBeenCalledWith('bp-test-modal')
+  })
+
+  for (const kind of ['unlock', 'recover', 'channel', 'create']) {
+    it(`${kind}: closes the dialog Enter's fallback left open once the operation settles`, async () => {
+      const h = await harness()
+      const closeModal = stubCloseModal()
+      const { done, modal } = await h.launch(kind)
+      modal.content.props.onEnter({ parentElement: null })
+      expect(await done).toBeTruthy()
+      expect(closeModal).toHaveBeenCalledWith('bp-test-modal')
+    })
+  }
+
+  it('closes an open dialog when the session relocks', async () => {
+    const h = await harness()
+    const closeModal = stubCloseModal()
+    const { done } = await h.launch('unlock')
+    expect(closeModal).not.toHaveBeenCalled()
+    h.ctx.session.lockAll('manual')
+    expect(await done).toBe(false)
+    expect(closeModal).toHaveBeenCalledWith('bp-test-modal')
   })
 })

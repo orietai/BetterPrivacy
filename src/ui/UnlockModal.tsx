@@ -35,21 +35,38 @@ function lifecycle<T>(ctx: PluginContext, resolve: (value: T) => void, cancelled
   const revision = ctx.session.revision
   const channel = ctx.modules.SelectedChannelStore?.getChannelId?.()
   let settled = false
+  let modalKey: unknown
   const finish = (value: T): void => {
     if (settled) return
     settled = true
     owner!.cancels.delete(cancel)
     clear()
+    // The dialog can still be open here (Enter's fallback, a relock, plugin
+    // stop): close it, or it stays on screen with its cleared, disabled input.
+    closeModal(modalKey)
     resolve(value)
   }
   const cancel = (): void => finish(cancelled)
   owner.cancels.add(cancel)
   return {
     finish, cancel,
+    /** Records the dialog's key (showConfirmationModal's return value) so `finish` can close it. */
+    attach: (key: unknown): void => {
+      modalKey = key
+      if (settled) closeModal(key)
+    },
     current: (): boolean => !settled && !owner!.stopped && ctx.session.revision === revision &&
       ctx.modules.SelectedChannelStore?.getChannelId?.() === channel,
     settled: (): boolean => settled,
   }
+}
+
+/** Closes a confirmation modal by key; a no-op when it is already gone. */
+function closeModal(key: unknown): void {
+  if (typeof key !== 'string' || !key) return
+  try {
+    BdApi.Webpack?.getByKeys?.('openModal', 'closeModal')?.closeModal?.(key)
+  } catch { /* Closing is best effort; the operation has already settled. */ }
 }
 
 interface PhraseRef { value: string; input?: HTMLInputElement | null }
@@ -65,16 +82,22 @@ function feedback(key: string, type: 'info' | 'success' | 'error'): void {
 /**
  * Best-effort "press Enter to confirm": click the modal's primary action so
  * BetterDiscord closes the modal and fires onConfirm. BD's confirmation modal
- * renders its confirm action as the footer's submit button; if the markup has
- * changed and no button is found, the caller falls back to running the confirm
- * logic directly (modal stays open, which is harmless).
+ * renders its confirm action as the footer's submit button, a sibling of the
+ * content wrapper the input sits in, so the search walks up from the input's
+ * parent to the dialog root. (Matching on "modal" class names stopped at the
+ * input itself, `bp-modal-input`, or at `bd-modal-content`, neither of which
+ * holds the footer.) If no button is found, the caller falls back to running
+ * the confirm logic directly; the lifecycle then closes the modal once the
+ * operation settles.
  */
 function clickModalConfirm(from: HTMLElement): boolean {
-  const dialog = from.closest('[role="dialog"], [class*="modal"]')
-  const btn = dialog?.querySelector('button[type="submit"]') as HTMLButtonElement | null
-  if (btn) {
-    btn.click()
-    return true
+  for (let el = from.parentElement; el; el = el.parentElement) {
+    const btn = el.querySelector('button[type="submit"]') as HTMLButtonElement | null
+    if (btn) {
+      btn.click()
+      return true
+    }
+    if (el.getAttribute('role') === 'dialog') break
   }
   return false
 }
@@ -189,7 +212,7 @@ export function openUnlockModal(ctx: PluginContext, entry: KeyEntry): Promise<bo
       if (!clickModalConfirm(el)) attemptUnlock(false)
     }
 
-    BdApi.UI.showConfirmationModal(
+    life.attach(BdApi.UI.showConfirmationModal(
       t('um.title'),
       <UnlockContent entry={entry} passRef={passRef} onEnter={onEnter} />,
       {
@@ -208,7 +231,7 @@ export function openUnlockModal(ctx: PluginContext, entry: KeyEntry): Promise<bo
           if (!confirming) life.cancel()
         },
       },
-    )
+    ))
   })
 }
 
@@ -314,7 +337,7 @@ export function openChannelPhraseModal(
       }
     }
 
-    BdApi.UI.showConfirmationModal(
+    life.attach(BdApi.UI.showConfirmationModal(
       t('pm.title'),
       <PhraseContent prompt={t('pm.prompt')} passRef={passRef} onEnter={onEnter} />,
       {
@@ -329,7 +352,7 @@ export function openChannelPhraseModal(
           if (!confirming) life.cancel()
         },
       },
-    )
+    ))
   })
 }
 
@@ -484,7 +507,7 @@ export function openRecoverKeyModal(
       }
     }
 
-    BdApi.UI.showConfirmationModal(
+    life.attach(BdApi.UI.showConfirmationModal(
       t('rm.title'),
       <PhraseContent prompt={t('rm.prompt')} passRef={passRef} onEnter={onEnter} />,
       {
@@ -499,7 +522,7 @@ export function openRecoverKeyModal(
           if (!confirming) life.cancel()
         },
       },
-    )
+    ))
   })
 }
 
@@ -576,7 +599,7 @@ export function openCreateKeyModal(
       }
     }
 
-    BdApi.UI.showConfirmationModal(
+    life.attach(BdApi.UI.showConfirmationModal(
       t('ck.title'),
       <CreateKeyContent state={state} channelId={channelId} onEnter={onEnter} />,
       {
@@ -591,6 +614,6 @@ export function openCreateKeyModal(
           if (!confirming) life.cancel()
         },
       },
-    )
+    ))
   })
 }
