@@ -97,6 +97,29 @@ describe('chat bar recovery when Discord module lookup fails', () => {
     expect(h.after).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['memo(forwardRef(fn))', () => { const inner = { render() {} }; return { textArea: { type: inner }, owner: inner } }],
+    ['forwardRef(fn)', () => { const textArea = { render() {} }; return { textArea, owner: textArea } }],
+  ])('patches the render of a %s chat text area', (_shape, make) => {
+    const h = setup()
+    const { textArea, owner } = make()
+    h.ctx.modules.ChannelTextArea = textArea
+    applyChatBarPatch(h.ctx)
+    expect(h.after).toHaveBeenCalledWith(expect.any(String), owner, 'render', expect.any(Function))
+    expect(h.createRoot).not.toHaveBeenCalled()
+  })
+
+  it('mounts DOM controls straight away for a memo(fn) chat text area, whose output has no buttons row', () => {
+    const h = setup()
+    h.ctx.modules.ChannelTextArea = { type() {} }
+    h.ctx.modules.failed = []
+    applyChatBarPatch(h.ctx)
+    expect(h.after).not.toHaveBeenCalled()
+    expect(h.createRoot).toHaveBeenCalledOnce()
+    expect(h.dom.window.document.querySelector('.bp-chatbar-host')).not.toBeNull()
+    expect(h.ctx.modules.failed).toEqual([])
+  })
+
   it('keeps sending and upload failures visible when chat controls recover', () => {
     const h = setup()
     h.ctx.modules.failed.push('send: MessageActions unavailable', 'upload: CloudUpload unavailable')

@@ -57,9 +57,12 @@
  * converts the text into a `message.txt` attachment before the composer holds
  * it, gated on the ChannelTextArea `uploadPromptCharacterCount` PROP rather
  * than on any length check. So the same feature needs a second, unrelated
- * patch: a Patcher.before on the same ChannelTextArea render the chat-bar
- * button is injected through, raising that prop under the same three gates
- * (prior art: DevilBro's SplitLargeMessages does exactly this).
+ * patch on the same ChannelTextArea render the chat-bar button is injected
+ * through, raising that prop under the same three gates (prior art: DevilBro's
+ * SplitLargeMessages does exactly this). Older builds pass the count INTO
+ * ChannelTextArea, so a Patcher.before raises it on its props; since stable
+ * 0.0.429 (Dec 2026) ChannelTextArea hard-codes it (4000) on the editor element
+ * it renders, so a Patcher.after raises it on that element in the render output.
  *   THIS ONE IS UX, NOT SAFETY. With encrypt mode ON an unraised prompt leaks
  *   nothing — the resulting message.txt goes through upload.ts and lands on
  *   Discord as an encrypted `.bpenc`. The raise only changes the SHAPE of the
@@ -75,7 +78,7 @@ import {
   resolveCurrentChannelId,
   resolveMessageLengthValidator,
 } from '../modules'
-import { resolveTextAreaRenderTarget } from '../ui/ChatBarControls'
+import { resolveTextAreaRenderTarget, type TextAreaRenderTarget } from '../ui/ChatBarControls'
 
 /**
  * The allowance handed to the composer while a channel is encrypted:
@@ -208,68 +211,121 @@ function installValidatorPatch(
 }
 
 /**
- * PASTE-PROMPT TARGET — the ChannelTextArea render. A Patcher.before that
- * raises `uploadPromptCharacterCount` on the props of the render about to run,
- * so a big paste stays text in the composer (where the length validator patch
- * above then lets it through to send.ts's splitter) instead of being turned
- * into a message.txt attachment.
+ * PASTE-PROMPT TARGET — the ChannelTextArea render. Raises
+ * `uploadPromptCharacterCount` wherever this build keeps it (see the file
+ * header), so a big paste stays text in the composer (where the length
+ * validator patch above then lets it through to send.ts's splitter) instead of
+ * being turned into a message.txt attachment.
  *
- * Props are mutated in place on purpose: the prop is read by the paste handler
- * of the very render this hook precedes, so a copy would be ignored. React
- * only freezes props in development builds; Discord ships production React, and
- * a frozen-props host is handled below by disabling the raise instead of
+ * Props are mutated in place on purpose (a copy would be ignored), and a
+ * frozen-props host is handled below by disabling the raise instead of
  * throwing on every render.
  */
-function installPastePromptPatch(ctx: PluginContext, renderTarget: any): boolean {
-  if (!renderTarget || typeof renderTarget.render !== 'function') return false
+function installPastePromptPatch(ctx: PluginContext, renderTarget: TextAreaRenderTarget): boolean {
+  const { owner, method } = renderTarget
+  if (!owner || typeof owner[method] !== 'function') return false
 
-  // One-shot flags: this hook runs on EVERY composer render, so neither the
+  // One-shot flags: these hooks run on EVERY composer render, so neither the
   // success breadcrumb nor a failure may be logged more than once, and a host
   // that refuses the assignment is given up on rather than retried forever.
   let logged = false
   let disabled = false
 
-  ctx.patcher.before('composerLimit', renderTarget, 'render', (_thisObj: any, args: any[]) => {
+  /** Same three gates as the rest of this file: healthy interception, a resolvable channel, encrypt mode ON for it. */
+  const shouldRaise = (props: any): boolean => {
+    if (!sendPatchHealthy(ctx)) return false
+    const channelId = channelIdForProps(ctx, props)
+    if (channelId === null) return false
+    return ctx.keyring.isEncryptModeOn(channelId)
+  }
+
+  /** Raises `holder.uploadPromptCharacterCount` in place; false once the host refuses the write. */
+  const raise = (holder: any): boolean => {
+    const current = holder.uploadPromptCharacterCount
+    // Math.max, never a bare constant: a build whose prompt already sits
+    // higher than ours must not be lowered by this patch.
+    holder.uploadPromptCharacterCount = Math.max(current, EXTENDED_COMPOSER_LIMIT)
+    if (holder.uploadPromptCharacterCount === current) {
+      // Assignment silently didn't take (frozen/read-only props) — stop
+      // trying rather than repeating a no-op on every keystroke's render.
+      disabled = true
+      console.info(
+        '[BetterPrivacy] paste-to-file prompt is not writable; long pastes keep becoming message.txt',
+      )
+      return false
+    }
+    if (!logged) {
+      logged = true
+      console.info('[BetterPrivacy] paste-to-file prompt raised while encrypted')
+    }
+    return true
+  }
+
+  /** A throw in either hook would break the composer's render outright, so it is swallowed and the raise abandoned. */
+  const guarded = (fn: () => void): void => {
     if (disabled) return
     try {
+      fn()
+    } catch (err) {
+      disabled = true
+      console.error('[BetterPrivacy] paste prompt patch error', err)
+    }
+  }
+
+  // Older builds: the count arrives as a ChannelTextArea prop and is read by the
+  // paste handler of the very render this hook precedes, so props are mutated
+  // in place on purpose (a copy would be ignored). React only freezes props in
+  // development builds; Discord ships production React.
+  ctx.patcher.before('composerLimit', owner, method, (_thisObj: any, args: any[]) => {
+    guarded(() => {
       const props = args?.[0]
       if (!props || typeof props !== 'object') return
       const current = props.uploadPromptCharacterCount
       // Absent on this build, or already generous enough — either way there is
       // nothing to do, and no prop is ever invented.
       if (typeof current !== 'number' || current >= EXTENDED_COMPOSER_LIMIT) return
-      // Same three gates as the rest of this file: healthy interception, a
-      // resolvable channel, encrypt mode ON for it.
-      if (!sendPatchHealthy(ctx)) return
-      const channelId = channelIdForProps(ctx, props)
-      if (channelId === null) return
-      if (!ctx.keyring.isEncryptModeOn(channelId)) return
+      if (shouldRaise(props)) raise(props)
+    })
+  })
 
-      // Math.max, never a bare constant: a build whose prompt already sits
-      // higher than ours must not be lowered by this patch.
-      props.uploadPromptCharacterCount = Math.max(current, EXTENDED_COMPOSER_LIMIT)
-      if (props.uploadPromptCharacterCount === current) {
-        // Assignment silently didn't take (frozen/read-only props) — stop
-        // trying rather than repeating a no-op on every keystroke's render.
-        disabled = true
-        console.info(
-          '[BetterPrivacy] paste-to-file prompt is not writable; long pastes keep becoming message.txt',
-        )
-        return
-      }
-      if (!logged) {
-        logged = true
-        console.info('[BetterPrivacy] paste-to-file prompt raised while encrypted')
-      }
-    } catch (err) {
-      // A throw here would break the composer's render outright, so it is
-      // swallowed and the raise is abandoned: Discord's own paste behaviour.
-      disabled = true
-      console.error('[BetterPrivacy] paste prompt patch error', err)
-    }
+  // Current builds: ChannelTextArea sets the count itself on the editor element
+  // it returns. That element's props are only read once React renders it, after
+  // this hook, so raising it on the returned tree takes effect.
+  ctx.patcher.after('composerLimit', owner, method, (_thisObj: any, args: any[], ret: any) => {
+    guarded(() => {
+      const holder = findPastePromptHolder(ret)
+      if (!holder || holder.uploadPromptCharacterCount >= EXTENDED_COMPOSER_LIMIT) return
+      if (shouldRaise(args?.[0])) raise(holder)
+    })
+    return ret
   })
 
   return true
+}
+
+/**
+ * Depth-first search of a rendered element tree for the props object of the
+ * element carrying a numeric `uploadPromptCharacterCount` (the composer's
+ * editor). Walks only `props.children`, with depth and node budgets, since it
+ * runs on every composer render.
+ */
+function findPastePromptHolder(root: any): any | null {
+  let budget = 2000
+  const visit = (node: any, depth: number): any | null => {
+    if (!node || typeof node !== 'object' || depth > 30 || budget-- <= 0) return null
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = visit(child, depth + 1)
+        if (found) return found
+      }
+      return null
+    }
+    const props = node.props
+    if (!props || typeof props !== 'object') return null
+    if (typeof props.uploadPromptCharacterCount === 'number') return props
+    return visit(props.children, depth + 1)
+  }
+  return visit(root, 0)
 }
 
 /** Tracks which of the two targets are already patched across probe rounds. */

@@ -5,7 +5,7 @@ import type { PluginContext } from '../src/types'
 
 afterEach(() => { vi.unstubAllGlobals() })
 
-function composer(encrypted: boolean, failed: string[] = []) {
+function composer(encrypted: boolean, failed: string[] = [], textArea?: any) {
   const validator = {
     validate(options: any) {
       // These are the actual stable markers used to locate the current validator.
@@ -21,7 +21,7 @@ function composer(encrypted: boolean, failed: string[] = []) {
   })
   const render = { render: (props: any) => props }
   const ctx = {
-    modules: { ChannelTextArea: { type: render }, failed },
+    modules: { ChannelTextArea: textArea ?? { type: render }, failed },
     keyring: { isEncryptModeOn: () => encrypted },
     disposers: [],
     patcher: {
@@ -33,6 +33,11 @@ function composer(encrypted: boolean, failed: string[] = []) {
       before(_caller: string, module: any, method: string, callback: any) {
         const original = module[method]
         module[method] = function (...args: any[]) { callback(this, args); return original.apply(this, args) }
+        return () => { module[method] = original }
+      },
+      after(_caller: string, module: any, method: string, callback: any) {
+        const original = module[method]
+        module[method] = function (...args: any[]) { return callback(this, args, original.apply(this, args)) }
         return () => { module[method] = original }
       },
     },
@@ -70,6 +75,43 @@ describe('first-release composer integration', () => {
     const { render } = composer(true)
     const props = { channel: { id: '123' }, uploadPromptCharacterCount: 4000 }
     expect(render.render(props).uploadPromptCharacterCount).toBe(1_000_000)
+  })
+
+  // Stable 0.0.429+: ChannelTextArea is memo(fn) and hard-codes the count on the editor it renders.
+  const memoTextArea = () => ({
+    type: (props: any) => ({ props: { children: [null, { props: { children: { props: { channel: props.channel, uploadPromptCharacterCount: 4000 } } } }] } }),
+  })
+  const editorCount = (textArea: any) => textArea.type({ channel: { id: '123' } }).props.children[1].props.children.props.uploadPromptCharacterCount
+
+  it.each([[true, 1_000_000], [false, 4000]])('raises the memo composer editor prompt only when encrypted (%s)', (encrypted, expected) => {
+    const textArea = memoTextArea()
+    composer(encrypted as boolean, [], textArea)
+    expect(editorCount(textArea)).toBe(expected)
+  })
+
+  it('keeps the memo composer editor prompt when sending is not intercepted', () => {
+    const textArea = memoTextArea()
+    composer(true, ['send: MessageActions unavailable'], textArea)
+    expect(editorCount(textArea)).toBe(4000)
+  })
+
+  it('locates the chat text area as memo(forwardRef) and as memo(fn), but not other memo components', () => {
+    const forwardRef = { type: { render() { return 'CHANNEL_TEXT_AREA' } } }
+    const memo = { type() { return ['CHANNEL_TEXT_AREA', { uploadPromptCharacterCount: 4e3 }] } }
+    const otherMemo = { type() { return 'CHANNEL_TEXT_AREA' } }
+    let candidates: any[] = []
+    vi.stubGlobal('BdApi', { Webpack: {
+      getModule: (filter: any) => candidates.find(filter),
+      getStore: () => null,
+      getByKeys: () => null,
+      *getWithKey() {},
+    } })
+    candidates = [otherMemo, memo]
+    expect(resolveModules().ChannelTextArea).toBe(memo)
+    candidates = [otherMemo, forwardRef]
+    expect(resolveModules().ChannelTextArea).toBe(forwardRef)
+    candidates = [otherMemo]
+    expect(resolveModules().ChannelTextArea).toBeNull()
   })
 
   it('locates message content through current props, not the obsolete CSS-name marker', () => {
