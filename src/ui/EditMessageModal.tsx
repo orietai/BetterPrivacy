@@ -3,6 +3,7 @@ import { decryptText } from '../crypto/cipher'
 import { CHUNK_UTF8_BYTES, parseWire } from '../crypto/wire'
 import { t } from '../i18n'
 import { openRecoverKeyModal, openUnlockModal } from './UnlockModal'
+import { closeModalByKey } from './closeModal'
 
 interface Draft {
   value: string
@@ -159,9 +160,7 @@ export function openEditMessageModal(ctx: PluginContext, channelId: string, mess
       let modalKey: string | undefined
       const closeAfterSave = (): void => {
         launch.finish()
-        try {
-          if (modalKey) BdApi.Webpack.getByKeys('openModal', 'closeModal')?.closeModal?.(modalKey)
-        } catch { /* Optional close API: the cleared modal can still be cancelled. */ }
+        closeModalByKey(modalKey)
       }
       const save = (): void => {
         if (confirming || launch.cancelled) return

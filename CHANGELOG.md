@@ -20,7 +20,7 @@ First public release. No earlier BetterPrivacy version or format is supported.
 
 - Unlocking one message also tries the phrase on every other key the channel's loaded messages use, so one phrase opens every message in the channel it can open, including messages under keys that were not saved yet (at most 32 extra keys per unlock).
 - When the plugin stops (reload, update or disable), messages and attachments it already rendered go back to Discord's own rendering instead of keeping chips whose dialogs could neither unlock nor close.
-- Pressing Enter in a phrase dialog confirms it through the dialog's own button again, and a dialog whose operation has settled (or was cancelled by a relock) closes instead of staying open with a disabled, empty phrase field.
+- Pressing Enter in a phrase dialog confirms it through the dialog's own button again, and a dialog whose operation has settled (or was cancelled by a relock) closes instead of staying open with a disabled, empty phrase field. Dialogs are closed through Discord's modal actions found by source, as BetterDiscord finds them, since their export names are mangled.
 - Find the chat text area again on Discord stable 0.0.429+, where it is `memo(fn)` instead of `memo(forwardRef(fn))`, so long pastes in encrypted channels stay text instead of becoming `message.txt`; the chat bar controls mount through the DOM there.
 - Recover raw encrypted text after in-place Discord edits without channel navigation, matching the visible link to the stored envelope and restoring native nodes on stop.
 - One successful phrase entry opens matching saved history keys in the current channel without changing the sending selection.
