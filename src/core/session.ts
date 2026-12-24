@@ -16,27 +16,32 @@ import { t } from '../i18n'
 
 const SWEEP_INTERVAL_MS = 60_000
 
-/** Most message keys one unlock tries beyond the keyring: each costs one or two PBKDF2 derivations. */
+/** Most distinct message keys one unlock tries beyond the keyring: each costs one or two PBKDF2 derivations. */
 export const MAX_MESSAGE_KEYS = 32
+/** Messages per key tried to authenticate it, newest first: one bad or forged message cannot keep a key locked. */
+export const MAX_MESSAGES_PER_KEY = 8
 
-/** One envelope per key used by the channel's loaded messages, newest first. */
-function channelEnvelopes(ctx: PluginContext, channelId: string): WireParts[] {
+interface MessageKey { keyId: string; salt: string; envelopes: WireParts[] }
+
+/** Keys (key id and salt) used by the channel's loaded messages, newest first, with their newest envelopes. */
+function channelMessageKeys(ctx: PluginContext, channelId: string): MessageKey[] {
   let messages: unknown[] = []
   try {
     const list = ctx.modules.MessageStore?.getMessages?.(channelId)
     const all = typeof list?.toArray === 'function' ? list.toArray() : list?._array
     if (Array.isArray(all)) messages = all
   } catch { return [] }
-  const seen = new Set<string>()
-  const envelopes: WireParts[] = []
+  const keys = new Map<string, MessageKey>()
   for (let i = messages.length - 1; i >= 0; i--) {
     const content = (messages[i] as { content?: unknown } | null)?.content
     const parts = typeof content === 'string' ? parseWire(content) : null
-    if (!parts || seen.has(parts.keyId)) continue
-    seen.add(parts.keyId)
-    envelopes.push(parts)
+    if (!parts) continue
+    const id = `${parts.keyId}.${parts.salt}`
+    let key = keys.get(id)
+    if (!key) keys.set(id, key = { keyId: parts.keyId, salt: parts.salt, envelopes: [] })
+    if (key.envelopes.length < MAX_MESSAGES_PER_KEY) key.envelopes.push(parts)
   }
-  return envelopes
+  return [...keys.values()]
 }
 
 /** Internal extension: modal cancellation is local to its attempt, not a lock
@@ -45,28 +50,30 @@ export function unlockIfCurrent(session: Session, entry: KeyEntry, phrase: strin
   return (session.unlock as (entry: KeyEntry, phrase: string, current?: () => boolean) => Promise<boolean>)(entry, phrase, current)
 }
 
-/** Finite, sequential history unlock. The phrase lives only in this operation;
- * the key that sends, mode and keys belonging to other channels are untouched.
- *
- * First the saved keys of this channel (and global ones), then every other key
- * the channel's loaded messages were encrypted with: the phrase is tried
- * against each message's own salt, and a key that matches and decrypts that
- * message is saved and unlocked, exactly as clicking that message would do.
- * So one phrase opens every message in the channel it can open. */
-export async function unlockChannelKeys(
-  ctx: PluginContext, channelId: string | null, phrase: string, primaryId: string, current: () => boolean,
-): Promise<number> {
+/** True while the session, the selected channel and the just-unlocked primary
+ * key are as they were when a batch started. */
+function batchValidity(ctx: PluginContext, primaryId: string, current: () => boolean): () => boolean {
   const { session, keyring } = ctx
   const revision = session.revision
   const selectedChannel = ctx.modules.SelectedChannelStore?.getChannelId?.()
   const primaryKey = session.getKey(primaryId)
   const savedPrimary = keyring.get(primaryId)
   const primary = savedPrimary ? { ...savedPrimary } : undefined
-  const valid = (): boolean => current() && ctx.session === session && ctx.keyring === keyring &&
+  return (): boolean => current() && !ctx.stopped && ctx.session === session && ctx.keyring === keyring &&
     session.revision === revision && ctx.modules.SelectedChannelStore?.getChannelId?.() === selectedChannel &&
     !!primaryKey && session.getKey(primaryId) === primaryKey && !!primary &&
     keyring.get(primaryId)?.salt === primary.salt && keyring.get(primaryId)?.check === primary.check &&
     keyring.get(primaryId)?.scope === primary.scope
+}
+
+/** Finite, sequential history unlock of the channel's saved keys (and global
+ * ones). The phrase lives only in this operation; selection, mode, metadata
+ * and keys belonging to other channels are untouched. */
+export async function unlockChannelKeys(
+  ctx: PluginContext, channelId: string | null, phrase: string, primaryId: string, current: () => boolean,
+): Promise<number> {
+  const { session, keyring } = ctx
+  const valid = batchValidity(ctx, primaryId, current)
   if (!valid()) return 0
   if (!channelId) return 1
   // Snapshot once: additions during the batch cannot extend its lifetime.
@@ -74,8 +81,6 @@ export async function unlockChannelKeys(
     .filter(entry => entry.id !== primaryId && (entry.scope === 'global' || entry.scope === channelId))
     .map(entry => ({ ...entry }))
   let count = 1
-  // Key id -> salt already derived with this phrase, so messages never repeat it.
-  const tried = new Map<string, string>([[primaryId, primary!.salt]])
   for (const entry of candidates) {
     const unchanged = (): boolean => {
       const saved = keyring.get(entry.id)
@@ -84,43 +89,69 @@ export async function unlockChannelKeys(
     if (!unchanged()) break
     if (session.isUnlocked(entry.id)) continue
     let unlocked = false
-    tried.set(entry.id, entry.salt)
     try { unlocked = await unlockIfCurrent(session, entry, phrase, unchanged) } catch { /* Unrelated keys must not fail the primary unlock. */ }
-    if (!unchanged()) return count
+    if (!unchanged()) break
     if (unlocked) count++
   }
-  if (!valid()) return count
+  return count
+}
 
+/**
+ * Follow-up to a successful unlock and its unlockChannelKeys pass: tries the
+ * phrase on every other key the channel's loaded messages were encrypted
+ * with, against each message's own salt. A key that matches and decrypts one
+ * of its messages is saved and unlocked, exactly as clicking that message
+ * would do, so one phrase opens every loaded message it can open.
+ *
+ * Runs in the background after the dialog settles, so neither the dialog nor
+ * a waiting send waits for it. A relock, channel switch, plugin stop or change
+ * to the primary key stops it. The sending key and mode stay as they were, and
+ * keys saved for other channels are untouched. Returns the keys it opened.
+ */
+export async function unlockChannelMessages(
+  ctx: PluginContext, channelId: string | null, phrase: string, primaryId: string,
+): Promise<number> {
+  const { session, keyring } = ctx
+  const valid = batchValidity(ctx, primaryId, () => true)
+  if (!channelId || !valid()) return 0
   // A channel whose only key sends without an explicit choice would stop
   // sending (several keys, none chosen) once a message key is saved for it:
   // keep that key as the explicit choice, so recipients stay the same.
   const implicitSend = keyring.getActiveSendKey(channelId) ? undefined : resolveSendKey(keyring, channelId)
+  let opened = 0
   let attempts = 0
-  for (const parts of channelEnvelopes(ctx, channelId)) {
+  for (const messageKey of channelMessageKeys(ctx, channelId)) {
     if (!valid()) break
-    if (session.isUnlocked(parts.keyId) || tried.get(parts.keyId) === parts.salt) continue
-    const saved = keyring.get(parts.keyId)
-    if (saved && saved.scope !== 'global' && saved.scope !== channelId) continue
+    if (session.isUnlocked(messageKey.keyId)) continue
+    const saved = keyring.get(messageKey.keyId)
+    // Saved with this salt: unlockChannelKeys has already tried this phrase on it.
+    // Saved for another channel: not this batch's to open.
+    if (saved && (saved.salt === messageKey.salt || (saved.scope !== 'global' && saved.scope !== channelId))) continue
     if (attempts++ >= MAX_MESSAGE_KEYS) break
-    tried.set(parts.keyId, parts.salt)
     let unlocked = false
     try {
-      const entry = await keyring.recover(channelKeyLabel(channelId), phrase, { keyId: parts.keyId, salt: parts.salt }, channelId,
+      const entry = await keyring.recover(channelKeyLabel(channelId), phrase,
+        { keyId: messageKey.keyId, salt: messageKey.salt }, channelId,
         async (key) => {
-          if (!valid()) throw new Error('BP_BATCH_CANCELLED')
-          await decryptText(key, parts.iv, parts.ciphertext)
-          if (!valid()) throw new Error('BP_BATCH_CANCELLED')
+          for (const parts of messageKey.envelopes) {
+            if (!valid()) throw new Error('BP_BATCH_CANCELLED')
+            try {
+              await decryptText(key, parts.iv, parts.ciphertext)
+              if (valid()) return
+            } catch { /* A damaged or forged message: try the key's next one. */ }
+          }
+          throw new Error('BP_BATCH_UNAUTHENTICATED')
         })
       if (!saved && implicitSend && !keyring.getActiveSendKey(channelId)) keyring.setActiveSendKey(channelId, implicitSend.id)
       if (valid()) unlocked = await unlockIfCurrent(session, entry, phrase, valid)
-    } catch { /* Another phrase's key, or a message that fails to authenticate: leave it locked. */ }
+    } catch { /* Another phrase's key, or no message of it authenticates: leave it locked. */ }
     if (!valid()) break
     if (unlocked) {
-      count++
+      opened++
       try { ctx.forceRerender() } catch { /* The caller re-renders once the batch ends. */ }
     }
   }
-  return count
+  return opened
 }
 
 interface UnlockedKey {

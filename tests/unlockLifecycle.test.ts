@@ -190,6 +190,20 @@ describe('Enter to confirm and dialogs left open', () => {
     expect(closeModal).toHaveBeenCalledWith('bp-test-modal')
   })
 
+  it('never clicks a submit button when the input is in no dialog', async () => {
+    const h = await harness()
+    const closeModal = stubCloseModal()
+    const { done, modal } = await h.launch('recover')
+    const dom = new JSDOM('<div class="bd-modal-content"><input class="bp-modal-input"></div><form><button type="submit">Send</button></form>')
+    cleanups.push(() => dom.window.close())
+    const outside = vi.fn()
+    dom.window.document.querySelector('button')!.addEventListener('click', outside)
+    modal.content.props.onEnter(dom.window.document.querySelector('input')!)
+    expect(await done).toBe(true)
+    expect(outside).not.toHaveBeenCalled()
+    expect(closeModal).toHaveBeenCalledWith('bp-test-modal')
+  })
+
   for (const kind of ['unlock', 'recover', 'channel', 'create']) {
     it(`${kind}: closes the dialog Enter's fallback left open once the operation settles`, async () => {
       const h = await harness()

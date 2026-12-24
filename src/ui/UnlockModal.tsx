@@ -16,7 +16,7 @@
 import type { KeyEntry, PluginContext, Scope } from '../types'
 import { channelKeyLabel, friendlyKeyLabel } from './labels'
 import { t } from '../i18n'
-import { unlockChannelKeys, unlockIfCurrent } from '../core/session'
+import { unlockChannelKeys, unlockChannelMessages, unlockIfCurrent } from '../core/session'
 import { closeModalByKey } from './closeModal'
 
 const modalOwners = new WeakMap<PluginContext, { stopped: boolean; cancels: Set<() => void> }>()
@@ -62,6 +62,16 @@ function lifecycle<T>(ctx: PluginContext, resolve: (value: T) => void, cancelled
   }
 }
 
+/** After a successful unlock, opens the channel's other message keys in the
+ * background (see unlockChannelMessages); the dialog does not wait for it. */
+function startMessageUnlock(ctx: PluginContext, channelId: string | null, phrase: string, primaryId: string): void {
+  void unlockChannelMessages(ctx, channelId, phrase, primaryId).then((n) => {
+    if (n === 0) return
+    try { BdApi.UI.showToast(t('um.unlockedMessages', { n }), { type: 'success' }) } catch { /* best effort */ }
+    ctx.forceRerender()
+  }, () => { /* Best effort: the dialog's own unlock has already succeeded. */ })
+}
+
 interface PhraseRef { value: string; input?: HTMLInputElement | null }
 function clearPhrase(ref: PhraseRef): void {
   ref.value = ''
@@ -76,23 +86,19 @@ function feedback(key: string, type: 'info' | 'success' | 'error'): void {
  * Best-effort "press Enter to confirm": click the modal's primary action so
  * BetterDiscord closes the modal and fires onConfirm. BD's confirmation modal
  * renders its confirm action as the footer's submit button, a sibling of the
- * content wrapper the input sits in, so the search walks up from the input's
- * parent to the dialog root. (Matching on "modal" class names stopped at the
- * input itself, `bp-modal-input`, or at `bd-modal-content`, neither of which
- * holds the footer.) If no button is found, the caller falls back to running
- * the confirm logic directly; the lifecycle then closes the modal once the
- * operation settles.
+ * content wrapper the input sits in, so the search covers the whole dialog
+ * root (role="dialog") around the input, and nothing outside it. (Matching on
+ * "modal" class names stopped at the input itself, `bp-modal-input`, or at
+ * `bd-modal-content`, neither of which holds the footer.) If no button is
+ * found, the caller falls back to running the confirm logic directly; the
+ * lifecycle then closes the modal once the operation settles.
  */
 function clickModalConfirm(from: HTMLElement): boolean {
-  for (let el = from.parentElement; el; el = el.parentElement) {
-    const btn = el.querySelector('button[type="submit"]') as HTMLButtonElement | null
-    if (btn) {
-      btn.click()
-      return true
-    }
-    if (el.getAttribute('role') === 'dialog') break
-  }
-  return false
+  const dialog = from.parentElement?.closest('[role="dialog"]')
+  const btn = dialog?.querySelector('button[type="submit"]') as HTMLButtonElement | null
+  if (!btn) return false
+  btn.click()
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +185,7 @@ export function openUnlockModal(ctx: PluginContext, entry: KeyEntry): Promise<bo
             if (!life.current() || !ctx.session.isUnlocked(entry.id)) { life.cancel(); return }
             try { BdApi.UI.showToast(t('um.unlockedCount', { n }), { type: 'success' }) } catch { /* best effort */ }
             ctx.forceRerender()
+            startMessageUnlock(ctx, channelId, phrase, entry.id)
             settle(true)
           } else {
             feedback('um.wrongPassphrase', 'error')
@@ -314,6 +321,7 @@ export function openChannelPhraseModal(
             try { BdApi.UI.showToast(t('um.unlockedCount', { n }), { type: 'success' }) } catch { /* best effort */ }
           }
           ctx.forceRerender()
+          startMessageUnlock(ctx, channelId, phrase, entry.id)
           settle(entry)
         } catch (err: any) {
           if (life.settled()) return
@@ -483,6 +491,7 @@ export function openRecoverKeyModal(
             if (!life.current() || !ctx.session.isUnlocked(entry.id)) { life.cancel(); return }
             try { BdApi.UI.showToast(t('um.unlockedCount', { n }), { type: 'success' }) } catch { /* best effort */ }
             ctx.forceRerender()
+            startMessageUnlock(ctx, batchChannel, phrase, entry.id)
           }
           settle(unlocked)
         })
