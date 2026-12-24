@@ -17,6 +17,7 @@ import type { KeyEntry, PluginContext, Scope } from '../types'
 import { channelKeyLabel, friendlyKeyLabel } from './labels'
 import { t } from '../i18n'
 import { unlockChannelKeys, unlockIfCurrent } from '../core/session'
+import { closeModalByKey } from './closeModal'
 
 const modalOwners = new WeakMap<PluginContext, { stopped: boolean; cancels: Set<() => void> }>()
 
@@ -43,7 +44,7 @@ function lifecycle<T>(ctx: PluginContext, resolve: (value: T) => void, cancelled
     clear()
     // The dialog can still be open here (Enter's fallback, a relock, plugin
     // stop): close it, or it stays on screen with its cleared, disabled input.
-    closeModal(modalKey)
+    closeModalByKey(modalKey)
     resolve(value)
   }
   const cancel = (): void => finish(cancelled)
@@ -53,20 +54,12 @@ function lifecycle<T>(ctx: PluginContext, resolve: (value: T) => void, cancelled
     /** Records the dialog's key (showConfirmationModal's return value) so `finish` can close it. */
     attach: (key: unknown): void => {
       modalKey = key
-      if (settled) closeModal(key)
+      if (settled) closeModalByKey(key)
     },
     current: (): boolean => !settled && !owner!.stopped && ctx.session.revision === revision &&
       ctx.modules.SelectedChannelStore?.getChannelId?.() === channel,
     settled: (): boolean => settled,
   }
-}
-
-/** Closes a confirmation modal by key; a no-op when it is already gone. */
-function closeModal(key: unknown): void {
-  if (typeof key !== 'string' || !key) return
-  try {
-    BdApi.Webpack?.getByKeys?.('openModal', 'closeModal')?.closeModal?.(key)
-  } catch { /* Closing is best effort; the operation has already settled. */ }
 }
 
 interface PhraseRef { value: string; input?: HTMLInputElement | null }
