@@ -18,6 +18,7 @@ First public release. No earlier BetterPrivacy version or format is supported.
 
 ### Discord plugin
 
+- Pressing Enter in a phrase dialog confirms it through the dialog's own button again, and a dialog whose operation has settled (or was cancelled by a relock) closes instead of staying open with a disabled, empty phrase field.
 - Find the chat text area again on Discord stable 0.0.429+, where it is `memo(fn)` instead of `memo(forwardRef(fn))`, so long pastes in encrypted channels stay text instead of becoming `message.txt`; the chat bar controls mount through the DOM there.
 - Recover raw encrypted text after in-place Discord edits without channel navigation, matching the visible link to the stored envelope and restoring native nodes on stop.
 - One successful phrase entry opens matching saved history keys in the current channel without changing the sending selection.
