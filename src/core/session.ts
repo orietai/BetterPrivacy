@@ -10,6 +10,7 @@ import { PLUGIN_NAME, type KeyEntry, type Keyring, type PluginContext, type Relo
 import { deriveKeyMaterial } from '../crypto/kdf'
 import { decryptText } from '../crypto/cipher'
 import { parseWire } from '../crypto/wire'
+import { resolveSendKey } from './sendKey'
 import { channelKeyLabel } from '../ui/labels'
 import { t } from '../i18n'
 
@@ -45,7 +46,7 @@ export function unlockIfCurrent(session: Session, entry: KeyEntry, phrase: strin
 }
 
 /** Finite, sequential history unlock. The phrase lives only in this operation;
- * selection, mode and keys belonging to other channels are untouched.
+ * the key that sends, mode and keys belonging to other channels are untouched.
  *
  * First the saved keys of this channel (and global ones), then every other key
  * the channel's loaded messages were encrypted with: the phrase is tried
@@ -90,6 +91,10 @@ export async function unlockChannelKeys(
   }
   if (!valid()) return count
 
+  // A channel whose only key sends without an explicit choice would stop
+  // sending (several keys, none chosen) once a message key is saved for it:
+  // keep that key as the explicit choice, so recipients stay the same.
+  const implicitSend = keyring.getActiveSendKey(channelId) ? undefined : resolveSendKey(keyring, channelId)
   let attempts = 0
   for (const parts of channelEnvelopes(ctx, channelId)) {
     if (!valid()) break
@@ -106,6 +111,7 @@ export async function unlockChannelKeys(
           await decryptText(key, parts.iv, parts.ciphertext)
           if (!valid()) throw new Error('BP_BATCH_CANCELLED')
         })
+      if (!saved && implicitSend && !keyring.getActiveSendKey(channelId)) keyring.setActiveSendKey(channelId, implicitSend.id)
       if (valid()) unlocked = await unlockIfCurrent(session, entry, phrase, valid)
     } catch { /* Another phrase's key, or a message that fails to authenticate: leave it locked. */ }
     if (!valid()) break
