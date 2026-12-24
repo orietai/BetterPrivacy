@@ -583,33 +583,38 @@ function startDomFallback(ctx: PluginContext): void {
 // Shared render-target resolution
 // ---------------------------------------------------------------------------
 
+/** Where ChannelTextArea's render function lives: `owner[method]` is what a Patcher call targets. */
+export interface TextAreaRenderTarget {
+  owner: any
+  method: 'render' | 'type'
+}
+
 /**
  * Finds the object that actually OWNS ChannelTextArea's render function, i.e.
- * the thing a Patcher call has to be pointed at.
+ * the thing a Patcher call has to be pointed at, and the name it is stored under.
  *
- * ASSUMPTION (fragile): ChannelTextArea is typically memo(forwardRef(fn)), so
- * the patchable render lives at `.type.render`; on some versions the module
- * itself is the forwardRef object (`.render` directly). Returns null when
- * neither shape matches — then no render patch of any kind is possible and
- * callers must degrade (this file goes to its DOM fallback; composerLimit.ts
- * simply skips the paste-prompt raise).
+ * ASSUMPTION (fragile): Discord has shipped three shapes. memo(forwardRef(fn))
+ * keeps the render at `.type.render`; on some versions the module itself is the
+ * forwardRef object (`.render` directly); since stable 0.0.429 (Dec 2026) it is
+ * memo(fn), so the render IS `.type`. Returns null when none matches — then no
+ * render patch of any kind is possible and callers must degrade (this file goes
+ * to its DOM fallback; composerLimit.ts simply skips the paste-prompt raise).
  *
- * EXPORTED because composerLimit.ts patches the SAME render function (a
- * Patcher.before that raises `uploadPromptCharacterCount` while a channel is
- * encrypted). Sharing this six-line probe was chosen over duplicating it: it
- * keeps ONE description of Discord's component shape, so a future Discord
- * refactor is fixed in one place instead of two that can silently drift — and
- * it needs no restructuring here, since the existing lookup was already this
- * self-contained expression. patches/* already import from ui/* (send, render,
- * upload and attachments all pull in ui/UnlockModal), so the direction of this
- * import introduces nothing new.
+ * EXPORTED because composerLimit.ts patches the SAME render function (it raises
+ * `uploadPromptCharacterCount` while a channel is encrypted). Sharing this probe
+ * was chosen over duplicating it: it keeps ONE description of Discord's
+ * component shape, so a future Discord refactor is fixed in one place instead
+ * of two that can silently drift. patches/* already import from ui/* (send,
+ * render, upload and attachments all pull in ui/UnlockModal), so the direction
+ * of this import introduces nothing new.
  */
-export function resolveTextAreaRenderTarget(ChannelTextArea: any): any | null {
+export function resolveTextAreaRenderTarget(ChannelTextArea: any): TextAreaRenderTarget | null {
   if (!ChannelTextArea) return null
   if (ChannelTextArea.type && typeof ChannelTextArea.type.render === 'function') {
-    return ChannelTextArea.type
+    return { owner: ChannelTextArea.type, method: 'render' }
   }
-  if (typeof ChannelTextArea.render === 'function') return ChannelTextArea
+  if (typeof ChannelTextArea.render === 'function') return { owner: ChannelTextArea, method: 'render' }
+  if (typeof ChannelTextArea.type === 'function') return { owner: ChannelTextArea, method: 'type' }
   return null
 }
 
@@ -634,11 +639,14 @@ export function applyChatBarPatch(ctx: PluginContext): void {
     return
   }
   // See resolveTextAreaRenderTarget above for the component-shape assumption.
-  // If neither shape matches we cannot Patcher.after a render and go straight
-  // to the DOM fallback.
+  // If no shape matches we cannot Patcher.after a render and go straight to the
+  // DOM fallback. The memo(fn) shape goes there too: its buttons row is rendered
+  // by a child component, so it never appears in this render's output, and React
+  // keeps a memo(fn)'s function on composers already mounted, so a patch would
+  // not reach the one on screen either.
   const renderTarget = resolveTextAreaRenderTarget(ChannelTextArea)
 
-  if (!renderTarget) {
+  if (!renderTarget || renderTarget.method === 'type') {
     startFallbackOnce()
     return
   }
@@ -648,7 +656,7 @@ export function applyChatBarPatch(ctx: PluginContext): void {
   // array. Only fall back after several consecutive misses.
   let consecutiveMisses = 0
 
-  ctx.patcher.after(PLUGIN_NAME, renderTarget, 'render', (_thisObj, _args, ret) => {
+  ctx.patcher.after(PLUGIN_NAME, renderTarget.owner, renderTarget.method, (_thisObj, _args, ret) => {
     if (domFallbackContexts.has(ctx)) return ret
     try {
       const buttons = findButtonsChildren(ret)

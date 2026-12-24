@@ -280,12 +280,20 @@ export function resolveModules(): DiscordModules {
     return null
   })
 
-  // Chat text area component (ChatBarControls injection point): a forwardRef
-  // object whose render source mentions the CHANNEL_TEXT_AREA constant.
+  // Chat text area component (ChatBarControls injection point) whose render
+  // source mentions the CHANNEL_TEXT_AREA constant. Older builds export
+  // memo(forwardRef(fn)); since stable 0.0.429 (Dec 2026) it is memo(fn). Other
+  // memo components mention CHANNEL_TEXT_AREA too, so that shape must also set
+  // the editor's uploadPromptCharacterCount, which only the composer does.
   // FRAGILE for the same source-marker reasons as above.
   const ChannelTextArea = resolve(failed, 'ChannelTextArea', () =>
     Webpack.getModule(
-      (m: any) => Boolean(m?.type?.render && src(m.type.render).includes('CHANNEL_TEXT_AREA')),
+      (m: any) => {
+        if (typeof m?.type?.render === 'function') return src(m.type.render).includes('CHANNEL_TEXT_AREA')
+        if (typeof m?.type !== 'function') return false
+        const code = src(m.type)
+        return code.includes('CHANNEL_TEXT_AREA') && code.includes('uploadPromptCharacterCount')
+      },
       { searchExports: true },
     ),
   )
