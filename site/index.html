@@ -672,7 +672,7 @@
           <span>Integration health is visible in the chat bar. A red bat means stop and check.</span>
         </li>
       </ul>
-      <p class="hero-note"><span id="decode">interactive illustration · v1.0.0 · encryption on your device</span><span class="caret"></span></p>
+      <p class="hero-note"><span id="decode">interactive illustration · v1.1.0 · encryption on your device</span><span class="caret"></span></p>
     </div>
 
     <div class="hero-demo">
@@ -883,7 +883,7 @@
         <ol>
           <li>Install <a href="https://betterdiscord.app/" rel="noopener">BetterDiscord</a> — desktop only: Windows, macOS, or Linux.</li>
           <li>
-            <a href="https://github.com/orietai/BetterPrivacy/releases/download/v1.0.0/BetterPrivacy.plugin.js"><b>Download BetterPrivacy.plugin.js</b></a> and drop it into your plugins folder:
+            <a href="https://github.com/orietai/BetterPrivacy/releases/download/v1.1.0/BetterPrivacy.plugin.js"><b>Download BetterPrivacy.plugin.js</b></a> and drop it into your plugins folder:
             <div class="paths">
               <div><span>Windows</span><code>%APPDATA%\BetterDiscord\plugins\</code></div>
               <div><span>macOS</span><code>~/Library/Application Support/BetterDiscord/plugins/</code></div>
@@ -947,7 +947,7 @@
   <h2>Go dark. Stay comfy.</h2>
   <p>Same servers, same friends, same memes — minus the readable messages. Your next one can already be ciphertext.</p>
   <a class="btn btn-green" href="#install">Download BetterPrivacy <span class="ico">↓</span></a>
-  <p class="mono-tail">v1.0.0 · wire: 🦇&lt;betterprivacy.app/m#v1.…&gt; · no servers were involved in the making of this plugin</p>
+  <p class="mono-tail">v1.1.0 · wire: 🦇&lt;betterprivacy.app/m#v1.…&gt; · no servers were involved in the making of this plugin</p>
 </div>
 
 <footer>
@@ -1112,15 +1112,15 @@
   // ---- mono status line decodes on load ------------------------------------
   ;(function () {
     var el = document.getElementById('decode')
-    var final = BPHome.text('interactive illustration · v1.0.0 · encryption on your device')
-    BPHome.set(el, 'interactive illustration · v1.0.0 · encryption on your device')
+    var final = BPHome.text('interactive illustration · v1.1.0 · encryption on your device')
+    BPHome.set(el, 'interactive illustration · v1.1.0 · encryption on your device')
     if (reduceMotion) return
     var pool = 'abcdef0123456789|_-'
     var t0 = null
     var DURATION = 1100
     el.textContent = ''
     function frame(ts) {
-      final = BPHome.text('interactive illustration · v1.0.0 · encryption on your device')
+      final = BPHome.text('interactive illustration · v1.1.0 · encryption on your device')
       if (t0 === null) t0 = ts
       var done = Math.floor(((ts - t0) / DURATION) * final.length)
       var out = final.slice(0, done)

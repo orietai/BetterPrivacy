@@ -1,9 +1,8 @@
-# First public release contract — 1.0.0
+# BetterPrivacy v1 protocol
 
-BetterPrivacy has no previous public release. Development messages, containers,
-client workarounds, and draft versions are not migration targets. The shipped
-code implements the contracts below directly, with no previous-version readers
-or configuration migrations.
+The Discord plugin and the website read and write one message envelope (`v1`)
+and one attachment container (`BPENC1`), specified below. Pre-release
+development formats are not read, and settings are not migrated from them.
 
 ## Message format
 
@@ -91,17 +90,3 @@ Target current BetterDiscord APIs:
 DOM rendering paths, lazy-module retries, safe cancellation, and input
 validation remain: these handle current runtime state, not previous releases.
 Missing optional composer patches retain Discord's native limit.
-
-## Release verification
-
-`npm test` covers v1 wire/container roundtrips, plugin/web crypto parity,
-browser create/share/open flows, malformed input, and current composer gates.
-`npm run typecheck` validates the shared module contracts.
-`npm run build:site` rebuilds the distributable plugin and website download.
-
-Live Discord integration and real mobile-browser rendering still require
-manual verification. Automated checks do not substitute for those checks.
-
-The integrated release run is recorded in [RELEASE-CHECK.md](RELEASE-CHECK.md).
-Use `npm run verify:release` to run checks, rebuild both download copies, and
-verify the static routes/assets and artifact identity in one command.

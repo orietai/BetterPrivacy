@@ -382,7 +382,7 @@ A: Keyring metadata (salt, label, key ID, scope) is stored unencrypted in `BdApi
 
 ## Need Help?
 
-- Read the [v1 protocol contract](./PRE-LAUNCH-REVIEW.md) for message and attachment format details.
+- Read the [v1 protocol](./PROTOCOL.md) for message and attachment format details.
 - Check for Discord/BetterDiscord updates if you see "BetterPrivacy degraded" toasts.
 - Report reproducible bugs in [GitHub Issues](https://github.com/orietai/BetterPrivacy/issues). Do not include secret phrases or private messages.
 

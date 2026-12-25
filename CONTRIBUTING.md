@@ -25,7 +25,7 @@ automated mocks do not guarantee compatibility with current Discord internals.
 - `site/`: static website and local browser message tools.
 - `tests/`: cryptographic, interoperability and interaction tests.
 - `scripts/`: website packaging and release verification.
-- `PRE-LAUNCH-REVIEW.md`: public v1 message/container contract.
+- `PROTOCOL.md`: v1 message and attachment format.
 - `RELEASE-CHECK.md`: release verification and pending manual checks.
 
 ## Pull requests
